@@ -1,0 +1,42 @@
+name: native_file_encryption
+description: "AES-256-GCM encryption for Flutter using each platform's native, hardware-accelerated crypto: Windows CNG via FFI, cryptography_flutter on Android, iOS and macOS."
+version: 0.1.0
+repository: https://github.com/apo-d-mw/native_file_encryption
+issue_tracker: https://github.com/apo-d-mw/native_file_encryption/issues
+topics:
+  - encryption
+  - aes
+  - cryptography
+  - ffi
+  - windows
+
+# Only Windows has native code (an FFI plugin). Android, iOS and macOS use cryptography_flutter, so pub.dev's
+# detection, which follows the plugin declaration, would list Windows alone.
+platforms:
+  android:
+  ios:
+  macos:
+  windows:
+
+environment:
+  sdk: ^3.13.0
+  flutter: '>=3.47.2'
+
+dependencies:
+  cryptography: ^2.9.0
+  cryptography_flutter: ^2.3.4
+  ffi: ^2.1.5
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_lints: ^6.0.0
+  flutter_test:
+    sdk: flutter
+  mocktail: ^1.0.5
+
+flutter:
+  plugin:
+    platforms:
+      windows:
+        ffiPlugin: true

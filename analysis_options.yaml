@@ -1,0 +1,23 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+    - windows/**
+
+linter:
+  rules:
+    annotate_overrides: true
+    prefer_single_quotes: true
+    prefer_relative_imports: true
+    unawaited_futures: true
+    avoid_init_to_null: true
+    prefer_const_constructors: true
+    prefer_const_constructors_in_immutables: true
+    prefer_final_fields: true
+    implementation_imports: true
+    always_declare_return_types: true
+    avoid_redundant_argument_values: true
+
+formatter:
+  page_width: 120

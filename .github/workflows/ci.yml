@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: 3.47.2
+
+jobs:
+  unix:
+    name: ${{ matrix.name }} (format, analyze, test)
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS only in public repositories: in private ones its minutes count ten times against the free quota.
+        include: ${{ fromJSON(github.event.repository.private && '[{"os":"ubuntu-latest","name":"Linux"}]' || '[{"os":"ubuntu-latest","name":"Linux"},{"os":"macos-latest","name":"macOS"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      # Before format: the formatter reads page_width from analysis_options.yaml, which includes flutter_lints.
+      # The root pub get also resolves example/, but not benchmark/, which flutter analyze covers too.
+      - name: Get dependencies
+        run: |
+          flutter pub get
+          flutter pub get --directory benchmark
+
+      - name: Check formatting
+        run: dart format --set-exit-if-changed -l 120 .
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Test
+        run: flutter test
+
+      - name: Publish dry run
+        if: runner.os == 'Linux'
+        run: dart pub publish --dry-run
+
+      - name: Pub points (pana)
+        if: runner.os == 'Linux'
+        run: |
+          dart pub global activate pana
+          # Fails if any pub point is missing.
+          dart pub global run pana --no-warning --exit-code-threshold 0 .
+
+  windows:
+    name: Windows (native build, native tests, DLL checks)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Build example app
+        working-directory: example
+        run: flutter build windows --release
+
+      - name: Put the native library on the loader path
+        run: |
+          $dir = Join-Path $env:GITHUB_WORKSPACE 'example\build\windows\x64\runner\Release'
+          $dll = Join-Path $dir 'native_file_encryption.dll'
+          if (-not (Test-Path $dll)) { throw "Built DLL not found at $dll" }
+          # DynamicLibrary.open('native_file_encryption.dll') uses the standard Windows search order, which includes PATH.
+          Add-Content -Path $env:GITHUB_PATH -Value $dir
+          Add-Content -Path $env:GITHUB_ENV -Value "NFE_DLL=$dll"
+
+      - name: Test
+        run: flutter test --file-reporter json:test-report.json
+
+      - name: Fail if any test was skipped
+        run: |
+          $names = @{}
+          $ran = @()
+          $skipped = @()
+          foreach ($line in Get-Content test-report.json) {
+            $e = $line | ConvertFrom-Json
+            if ($e.type -eq 'testStart') {
+              $names[$e.test.id] = $e.test.name
+            } elseif ($e.type -eq 'testDone' -and -not $e.hidden) {
+              if ($e.skipped) { $skipped += $names[$e.testID] } else { $ran += $names[$e.testID] }
+            }
+          }
+          Write-Host "Ran $($ran.Count) tests, skipped $($skipped.Count)."
+          if ($skipped.Count -gt 0) {
+            $skipped | ForEach-Object { Write-Host "::error::Skipped on Windows: $_" }
+            exit 1
+          }
+          # Guards against the checks above passing vacuously if these groups are renamed or removed.
+          foreach ($required in 'golden vectors windows', 'cross adapter windows', 'file encryption windows') {
+            if (-not ($ran | Where-Object { $_ -like "$required*" })) {
+              Write-Host "::error::No test matching '$required*' ran."
+              exit 1
+            }
+          }
+
+      - name: Set up MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Check DLL dependencies
+        run: |
+          $allowed = @('KERNEL32.dll', 'bcrypt.dll')
+          $out = dumpbin /dependents $env:NFE_DLL
+          $out | Write-Host
+          $deps = $out | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+          if ($deps.Count -eq 0) { throw 'dumpbin listed no dependencies; output format not recognised.' }
+          $unexpected = $deps | Where-Object { $allowed -notcontains $_ }
+          if ($unexpected) {
+            $unexpected | ForEach-Object { Write-Host "::error::Unexpected DLL dependency: $_" }
+            exit 1
+          }
+
+      - name: Check DLL exports
+        run: |
+          # The expected list comes from the source, so new exports are checked without editing this workflow.
+          $source = Get-Content -Raw src/aes_native.cpp
+          $expected = [regex]::Matches($source, '__declspec\(dllexport\)[\w\s\*]*?(\w+)\s*\(') |
+            ForEach-Object { $_.Groups[1].Value }
+          if ($expected.Count -eq 0) { throw 'No __declspec(dllexport) functions found in src/aes_native.cpp.' }
+          Write-Host "Expected exports: $($expected -join ', ')"
+          $out = dumpbin /exports $env:NFE_DLL
+          $out | Write-Host
+          $missing = $expected | Where-Object { -not ($out -match "\s$_\s*$") }
+          if ($missing) {
+            $missing | ForEach-Object { Write-Host "::error::Missing export: $_" }
+            exit 1
+          }
